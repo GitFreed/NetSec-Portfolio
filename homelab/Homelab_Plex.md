@@ -19,7 +19,7 @@
 
 **Rôle :** Administrateur d'Infrastructures Sécurisées
 
-**Mission :** Concevoir et déployer un service de streaming multimédia performant et isolé en DMZ, en exploitant le stockage de masse de l'hyperviseur via un montage direct (Bind Mount) et en sécurisant l'accès par une micro-segmentation réseau via pfSense. Le déploiement inclut l'accélération matérielle (Intel QSV) pour le transcodage vidéo et un serveur de fichiers Samba dédié pour l'alimentation en contenu.
+**Mission :** Concevoir et déployer un service de streaming multimédia performant et isolé en DMZ, en exploitant le stockage de masse de l'hyperviseur via un montage direct (Bind Mount) et en sécurisant l'accès par une micro-segmentation réseau via pfSense. Le déploiement inclut l'accélération matérielle (Intel QSV) pour le transcodage vidéo, un serveur de fichiers Samba dédié pour l'alimentation en contenu, et un dimensionnement mesuré pour le partage à distance.
 
 ---
 
@@ -29,18 +29,22 @@
 2. **Sécurité (Isolation et Moindre Privilège) :** Conteneur LXC **non privilégié** (Unprivileged) — en cas de compromission de Plex, l'attaquant ne peut pas obtenir les droits `root` sur l'hyperviseur. Le Bind Mount est configuré en **lecture seule** (`ro=1`).
 3. **Ingénierie Réseau :** Le service est placé en DMZ (`10.0.0.0/24`). L'accès aux flux vidéo nécessite la traversée du routeur pfSense, imposant une maîtrise du routage inter-VLANs et du NAT (port TCP 32400).
 4. **Accélération Matérielle :** Passage du GPU intégré (Intel QSV) au conteneur via device mapping, en respectant le moindre privilège (mapping GID granulaire, pas de mode privilégié).
+5. **Capacity Planning :** Dimensionnement basé sur des mesures réelles (`intel_gpu_top`, tableau de bord Plex) plutôt que sur des estimations — limites de flux, choix du codec de sortie, bande passante.
 
 ---
 
 ## 🛠️ Architecture du Lab
 
-- **Hôte :** Proxmox VE (`192.168.1.240`)
-- **Stockage :** HDD 2 To monté sur l'hôte (`/mnt/pve/HDD-data`)
-- **Nœud Applicatif :** LXC Debian 13 — Unprivileged
+- **Hôte :** Proxmox VE 9.3 — noyau 7.0 (`192.168.1.240`)
+  - CPU : Intel Core i7-8700T — iGPU **UHD 630** (Coffee Lake, Gen9) pour QSV
+- **Stockage :** WD Red Plus 6 To en boîtier USB, monté sur l'hôte (`/mnt/pve/HDD-plex`)
+  - Le HDD interne 2 To (`/mnt/pve/HDD-data`) est réservé aux sauvegardes
+- **Nœud Applicatif :** LXC `1010` (`plex-srv`) — Debian 13 — Unprivileged
   - IP : `10.0.0.10` (Zone DMZ, sur `vmbr2`)
-  - CPU : 2 vCPU | RAM : 2 Go | Disque : 8 Go
+  - CPU : 4 vCPU | RAM : 4 Go | Swap : 2 Go | Disque : 16 Go
 - **Port Applicatif :** TCP 32400
 - **Passerelle :** pfSense `10.0.0.1`
+- **Accès Internet :** fibre ~950 Mbps en upload
 
 ---
 
@@ -54,15 +58,16 @@ Avant de déployer le conteneur, préparer le stockage et les permissions sur l'
 
 ```bash
 # Mise à jour de sécurité
-apt update && apt dist-upgrade -y
+# ⚠️ Sur Proxmox : toujours full-upgrade, jamais "apt upgrade" (paquets PVE incohérents)
+apt update && apt full-upgrade
 
 # Création de l'arborescence de stockage (scraping TMDB/TheTVDB)
-mkdir -p /mnt/pve/HDD-data/Medias/Films
-mkdir -p /mnt/pve/HDD-data/Medias/Series
+mkdir -p /mnt/pve/HDD-plex/Medias/Films
+mkdir -p /mnt/pve/HDD-plex/Medias/Series
 
 # Permissions pour le conteneur non privilégié
 # UID 0 du LXC = UID 100000 sur l'hôte
-chown -R 100000:100000 /mnt/pve/HDD-data/Medias
+chown -R 100000:100000 /mnt/pve/HDD-plex/Medias
 ```
 
 ---
@@ -74,28 +79,38 @@ chown -R 100000:100000 /mnt/pve/HDD-data/Medias
 Depuis l'interface Proxmox :
 
 ```sh
-Nom : plex-server
+CT ID : 1010
+Nom : plex-srv
 Template : debian-13-standard
 Unprivileged : ✅ (impératif)
-Disque : 8 Go (SSD — OS + cache métadonnées)
-CPU : 2 vCPU | RAM : 2 Go
+Disque : 16 Go (SSD — OS + cache métadonnées + fichiers temporaires du transcodeur)
+CPU : 4 vCPU | RAM : 4 Go | Swap : 2 Go
 Réseau : vmbr2 | IP : 10.0.0.10/24 | Gateway : 10.0.0.1
 ```
 
-**Ne pas démarrer le conteneur.** Noter son ID (ex: `105`).
+> 💡 **Pourquoi 4 vCPU / 4 Go :** même avec QSV, l'audio (EAC3 → AAC) et l'incrustation des sous-titres image (PGS) passent par le CPU. 2 vCPU saturent dès 2-3 sessions de ce type.
+
+**Ne pas démarrer le conteneur.**
+
+Pour redimensionner un conteneur existant (à chaud) :
+
+```bash
+pct set 1010 --cores 4 --memory 4096
+pct resize 1010 rootfs +8G
+```
 
 ### Configuration du Bind Mount
 
 Sur le shell de l'hôte Proxmox :
 
 ```bash
-nano /etc/pve/lxc/105.conf  # Remplacer par l'ID du conteneur
+nano /etc/pve/lxc/1010.conf
 ```
 
 Ajouter à la fin :
 
 ```text
-mp0: /mnt/pve/HDD-data/Medias,mp=/mnt/medias_plex,ro=1
+mp0: /mnt/pve/HDD-plex/Medias,mp=/mnt/medias_plex,ro=1
 ```
 
 > ⚠️ **Moindre Privilège :** le conteneur multimédia n'a aucun droit de modification sur le stockage de l'hyperviseur (`ro=1` = lecture seule).
@@ -126,6 +141,9 @@ apt update && apt install -y plexmediaserver
 
 # Vérification
 systemctl status plexmediaserver
+
+# Fuseau horaire aligné sur l'hôte (cohérence des logs)
+timedatectl set-timezone Europe/Paris
 ```
 
 ![system](/images/2026-03-08-01-29-50.png)
@@ -197,22 +215,38 @@ http://192.168.1.240:32400
 
 Cette configuration permet à Plex de publier la bonne adresse pour le streaming hors du réseau local (relais Plex Cloud).
 
+### Réseaux LAN (indispensable avec le double NAT)
+
+Plex ne voit jamais l'IP réelle des clients du LAN : le trafic arrive depuis Proxmox/Nginx (`192.168.1.x`), ou depuis la Bbox (`192.168.1.254`) en cas de NAT loopback via l'URL publique. Sans déclaration, ces clients sont classés **« Distant »** et subissent les limites de qualité Internet (transcodages inutiles).
+
+Dans Paramètres > Réseau > **Réseaux LAN** :
+
+```sh
+192.168.1.0/24,10.0.0.0/24
+```
+
+> ⚠️ **Sécurité :** ne jamais ajouter `192.168.1.0/24` dans « Liste des adresses IP autorisées sans authentification ». Tout le trafic réécrit par la Bbox (loopback) serait alors considéré comme fiable sans mot de passe.
+
 ---
 
 ## 6️⃣ Accélération Matérielle — Intel QSV (GPU Passthrough)
+
+> Prérequis : **Plex Pass** (le transcodage matériel n'est pas disponible sans).
 
 ### Identification du périphérique (Proxmox)
 
 ```bash
 ls -l /dev/dri
-# renderD128 doit apparaître — c'est l'interface de rendu matériel
-# Noter le GID du groupe render (ex: 993)
+# renderD128 doit apparaître — c'est l'interface de rendu matériel (226:128)
+
+stat -c '%g %G' /dev/dri/renderD128
+# Noter le GID du groupe render (ici : 993)
 ```
 
 ### Montage dans le conteneur LXC
 
 ```bash
-nano /etc/pve/lxc/105.conf  # ID du conteneur Plex
+nano /etc/pve/lxc/1010.conf
 ```
 
 Ajouter :
@@ -232,7 +266,7 @@ Le GID du groupe `render` sur l'hôte doit être mappé dans le conteneur :
 echo "root:993:1" >> /etc/subgid
 
 # Dans la config LXC : mapper le GID
-nano /etc/pve/lxc/105.conf
+nano /etc/pve/lxc/1010.conf
 ```
 
 ```text
@@ -254,6 +288,25 @@ systemctl restart plexmediaserver
 
 Dans l'interface web Plex : **Paramètres > Transcodeur > "Utiliser l'accélération matérielle quand disponible"** ✅
 
+### Vérification
+
+```bash
+# Le conteneur voit-il le GPU ?
+pct exec 1010 -- ls -l /dev/dri/
+# → crw-rw---- 1 nobody render 226, 128 ... renderD128
+# "nobody" est normal (root de l'hôte non mappé = isolation) ; l'accès passe par le groupe render
+
+# Charge GPU en temps réel (sur l'hôte)
+apt install -y intel-gpu-tools
+intel_gpu_top
+```
+
+Test fonctionnel : lancer une lecture dans le navigateur en forçant **Qualité > 720p – 2 Mbps**. Le tableau de bord Plex doit afficher **« Transcodage (hw) »** sur la ligne Vidéo, et le processus `Plex Transcoder` doit apparaître dans `intel_gpu_top`.
+
+> 💡 Une lecture en **« Flux en direct »** ou **« Lecture directe »** ne sollicite pas le GPU (0 %) : le client lit le HEVC nativement. Ce n'est pas un échec de QSV.
+
+![intel-gpu-top](/images/2026-12-04-19-30-30.png)
+
 ---
 
 ## 7️⃣ Serveur de Fichiers Samba (Alimentation en contenu)
@@ -263,7 +316,8 @@ Pour alimenter les bibliothèques Plex depuis un poste Windows, un conteneur Sam
 ### Création du LXC Samba
 
 ```sh
-Nom : samba-server | Unprivileged : ✅
+CT ID : 102
+Nom : samba-srv | Unprivileged : ✅
 Template : debian-13-standard
 CPU : 1 vCPU | RAM : 512 Mo | Disque : 8 Go
 Réseau : vmbr0 | IP : 192.168.1.242/24 | Gateway : 192.168.1.254
@@ -272,11 +326,11 @@ Réseau : vmbr0 | IP : 192.168.1.242/24 | Gateway : 192.168.1.254
 ### Bind Mount en lecture/écriture
 
 ```bash
-nano /etc/pve/lxc/106.conf  # ID du LXC Samba
+nano /etc/pve/lxc/102.conf
 ```
 
 ```text
-mp0: /mnt/pve/HDD-data/Medias,mp=/mnt/medias_share
+mp0: /mnt/pve/HDD-plex/Medias,mp=/mnt/medias_share
 ```
 
 > ⚠️ **Pas de `ro=1`** ici — ce conteneur doit pouvoir écrire pour ajouter du contenu. L'accès en écriture est limité au partage SMB authentifié.
@@ -321,6 +375,59 @@ systemctl restart smbd
 
 ---
 
+## 8️⃣ Optimisation du Transcodage et Partage à Distance
+
+### Paramètres du transcodeur
+
+Paramètres > Transcodeur :
+
+| Paramètre | Valeur | Justification |
+| --- | --- | --- |
+| Accélération matérielle | ✅ | Décodage via QSV |
+| Encodage vidéo accéléré par matériel | ✅ | Encodage via QSV |
+| Activer l'encodage vidéo HEVC | **Jamais** | Sur UHD 630 (Gen9), l'encodage HEVC sollicite fortement le moteur Render/3D |
+| Mappage tonal HDR | ✅ (hable) | Sources HDR uniquement |
+| Transcodages simultanés sur GPU | **8** | Évite qu'un flux de trop dégrade toutes les sessions |
+| Transcodages simultanés sur processeur | **1** | Un transcodage logiciel HEVC 1080p occupe déjà les 4 vCPU |
+| Transcodages en arrière-plan | 1 | Optimiseur et téléchargements ne concurrencent pas la lecture |
+
+### Mesures réelles (source 1080p HEVC → 720p, `intel_gpu_top`)
+
+| Codec de sortie | Render/3D | Video | Conclusion |
+| --- | --- | --- | --- |
+| HEVC | ~46 % (pic de démarrage) | ~17 % | ~3-5 transcodages max |
+| **H.264** | **~2 %** (régime établi) | ~2 % | Large marge — limite fixée à 8 par prudence |
+
+> ⚠️ La mesure en régime établi sous-estime la charge : Plex transcode plus vite que le temps réel au démarrage, puis se bride une fois le tampon rempli. La vraie limite apparaît quand plusieurs sessions démarrent ou avancent dans la vidéo en même temps — d'où la marge.
+
+### Accès à distance (amis)
+
+Paramètres > Accès à distance :
+
+| Paramètre | Valeur | Justification |
+| --- | --- | --- |
+| Vitesse de téléversement par internet | 600 Mbps | ~950 Mbps disponibles, réserve pour le seed qBittorrent, le VPN et l'usage courant |
+| Limiter le débit du flux distant | 20 Mbit/s (1080p) | Le x265 1080p passe en direct ; seuls les remux sont transcodés |
+
+Paramètres > Réseau (avancé) > **Flux distants autorisés par utilisateur** : **2**
+(réglage global, s'applique aussi au propriétaire hors du LAN)
+
+### Capacité estimée
+
+| Scénario (bibliothèque 1080p x265 + AC3/EAC3) | Flux simultanés | Goulot |
+| --- | --- | --- |
+| Direct Play (client compatible HEVC) | 10+ | HDD USB (accès concurrents, seed qBittorrent sur le même disque) |
+| Transcodage QSV (sortie H.264) | jusqu'à 8 (limite configurée) | Moteur Video partagé (décodage HEVC) |
+| Transcodage logiciel | 1 | CPU |
+
+### Bonnes pratiques constatées
+
+- **Sous-titres :** privilégier les pistes **SRT** (texte, affichées par le client). Les **PGS** (image) forcent souvent une incrustation, donc un transcodage vidéo et de la latence au changement de piste.
+- **Latence au changement de piste audio/sous-titres :** 2 à 5 s est normal (Plex relance la session). Le disque a été écarté comme cause : `Start_Stop_Count` et `Load_Cycle_Count` faibles (`smartctl -d sat -A /dev/sdb`, `-d sat` obligatoire derrière le boîtier USB).
+- **Comptes :** un compte Plex par ami (partage de bibliothèque, pas de mot de passe partagé), révocable individuellement dans Paramètres > Gestion des utilisateurs.
+
+---
+
 ## 📦 Maintenance : Mise à jour du dépôt Plex
 
 Suite à la refonte de l'infrastructure de distribution Plex, migration vers le nouveau dépôt :
@@ -333,16 +440,36 @@ curl -LsSf https://repo.plex.tv/scripts/setupRepo.sh | sudo bash
 apt update
 ```
 
+### Après une mise à jour du noyau Proxmox
+
+Le pilote `i915` de l'iGPU fait partie du noyau : QSV est à revalider après chaque changement de noyau (validé sous `7.0.14-32-pve`, PVE 9.3.1).
+
+```bash
+uname -r                                   # noyau actif
+ls -l /dev/dri/                            # renderD128 présent (226:128)
+stat -c '%g %G' /dev/dri/renderD128        # GID toujours 993 (sinon adapter /etc/subgid + lxc.idmap)
+pct exec 1010 -- ls -l /dev/dri/           # GPU visible dans le conteneur
+```
+
+Puis refaire le test fonctionnel 720p (cf. section 6). En cas de régression, revenir à l'ancien noyau :
+
+```bash
+proxmox-boot-tool kernel list
+proxmox-boot-tool kernel pin <version-précédente>-pve
+reboot
+```
+
 ---
 
 ## 📋 Résumé
 
-- **Service :** Plex Media Server sur LXC Debian 13 (Unprivileged)
-- **Réseau :** DMZ `10.0.0.10:32400`, double NAT via pfSense et Proxmox
-- **Stockage :** Bind Mount lecture seule vers HDD 2 To de l'hôte
-- **GPU :** Intel QSV via device mapping granulaire (pas de mode privilégié)
+- **Service :** Plex Media Server sur LXC `1010` Debian 13 (Unprivileged) — 4 vCPU / 4 Go / 16 Go
+- **Réseau :** DMZ `10.0.0.10:32400`, double NAT via pfSense et Proxmox, réseaux LAN déclarés
+- **Stockage :** Bind Mount lecture seule vers HDD-plex 6 To (USB)
+- **GPU :** Intel QSV (UHD 630) via device mapping granulaire, sortie H.264, 8 transcodages GPU max
+- **Partage :** 2 flux distants par utilisateur, 20 Mbit/s par flux, 600 Mbps d'upload alloués
 - **Accès contenu :** Samba sur LXC dédié `192.168.1.242` (vmbr0)
-- **Sécurité :** conteneur non privilégié, Bind Mount ro, isolation DMZ, NAT filtrant
+- **Sécurité :** conteneur non privilégié, Bind Mount ro, isolation DMZ, NAT filtrant, aucune IP exemptée d'authentification
 
 ---
 
@@ -350,6 +477,7 @@ apt update
 
 - Plex Support : <https://support.plex.tv/>
 - Dépôt Debian : <https://support.plex.tv/articles/235974187-enable-repository-updating-for-supported-linux-server-distributions/>
+- Limites de bande passante et de transcodage : <https://support.plex.tv/articles/227715247-server-settings-bandwidth-and-transcoding-limits/>
 - Proxmox LXC Bind Mounts : <https://pve.proxmox.com/wiki/Linux_Container#pct_mount_points>
 
 ---
