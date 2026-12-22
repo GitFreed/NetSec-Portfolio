@@ -180,10 +180,10 @@ pfSense génère automatiquement la règle de pare-feu associée. Côté box, un
 La box ne permet pas d'ajouter de route statique vers la DMZ. Deux chemins évitent d'en configurer une sur chaque appareil :
 
 - **Navigateur :** `http://plex.home`, servi par le reverse proxy [Nginx](./Homelab_Nginx.md), qui possède la route vers `10.0.0.0/24`
-- **Applications (TV, mobile) :** `https://192.168.1.251:32400`, la redirection de pfSense étant aussi joignable depuis le LAN
+- **Applications (TV, mobile) :** port 32400 de pfSense (`192.168.1.251`), la redirection étant aussi joignable depuis le LAN (voir *URL personnalisée* plus bas)
 
 ```bash
-# Vérifier chaque chemin (réponse attendue : 200)
+# Vérifier chaque chemin (réponse attendue : 200). -k : le certificat ne correspond pas à une IP
 curl -sk -o /dev/null -w '%{http_code}\n' https://192.168.1.251:32400/identity
 curl -s  -o /dev/null -w '%{http_code}\n' http://plex.home/identity
 ```
@@ -212,10 +212,14 @@ L'accès définitif depuis le LAN : `http://plex.home`.
 Dans Paramètres > Réseau > **URL personnalisée du serveur** :
 
 ```sh
-https://192.168.1.251:32400
+https://192-168-1-251.<ID_SERVEUR>.plex.direct:32400
 ```
 
 Plex publie cette adresse à ses applications, en plus de son adresse en DMZ. Les appareils du LAN sans route vers `10.0.0.0/24` joignent ainsi le serveur en direct, sans passer par le relais Plex Cloud.
+
+> ⚠️ Ne pas saisir l'adresse IP seule : le certificat de Plex est émis pour `*.<ID_SERVEUR>.plex.direct`, une application qui le vérifie refuserait la connexion. L'identifiant se lit dans le certificat présenté sur le port 32400.
+
+> 💡 Ce nom se résout vers une IP privée, ce qu'une protection *anti-rebinding* bloque. Dans [Unbound](./Homelab_Unbound.md), l'autoriser avec `private-domain: "plex.direct"`.
 
 ### Réseaux LAN (indispensable derrière un proxy)
 
