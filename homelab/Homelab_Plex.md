@@ -412,7 +412,7 @@ Paramètres > Accès à distance :
 
 | Paramètre | Valeur | Justification |
 | --- | --- | --- |
-| Vitesse de téléversement par internet | 600 Mbps | ~950 Mbps disponibles, réserve pour le seed qBittorrent, le VPN et l'usage courant |
+| Vitesse de téléversement par internet | 600 Mbps | ~950 Mbps disponibles, réserve pour le VPN et l'usage courant |
 | Limiter le débit du flux distant | 20 Mbit/s (1080p) | Le x265 1080p passe en direct ; seuls les remux sont transcodés |
 
 Paramètres > Réseau (avancé) > **Flux distants autorisés par utilisateur** : **2**
@@ -422,7 +422,7 @@ Paramètres > Réseau (avancé) > **Flux distants autorisés par utilisateur** :
 
 | Scénario (bibliothèque 1080p x265 + AC3/EAC3) | Flux simultanés | Goulot |
 | --- | --- | --- |
-| Direct Play (client compatible HEVC) | 10+ | HDD USB (accès concurrents, seed qBittorrent sur le même disque) |
+| Direct Play (client compatible HEVC) | 10+ | HDD USB (accès concurrents) |
 | Transcodage QSV (sortie H.264) | jusqu'à 8 (limite configurée) | Moteur Video partagé (décodage HEVC) |
 | Transcodage logiciel | 1 | CPU |
 

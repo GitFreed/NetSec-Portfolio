@@ -18,7 +18,7 @@
 
 **Rôle :** Administrateur d'Infrastructures Sécurisées / DevOps
 
-**Mission :** Déployer une seedbox isolée en DMZ, capable de partager la bibliothèque multimédia existante via BitTorrent **exclusivement à travers un tunnel VPN WireGuard** (Proton VPN). Le service doit garantir qu'aucun paquet ne quitte le lab hors du tunnel, y compris en cas de coupure du VPN (**kill switch**), sans jamais disposer d'un droit d'écriture sur la bibliothèque. La redirection de port fournie par le VPN est récupérée et appliquée automatiquement à chaque reconnexion, afin que le client reste joignable par les autres pairs.
+**Mission :** Déployer une seedbox isolée en DMZ, capable de partager des fichiers via BitTorrent **exclusivement à travers un tunnel VPN WireGuard** (Proton VPN). Le service doit garantir qu'aucun paquet ne quitte le lab hors du tunnel, y compris en cas de coupure du VPN (**kill switch**), sans jamais disposer d'un droit d'écriture sur la bibliothèque. La redirection de port fournie par le VPN est récupérée et appliquée automatiquement à chaque reconnexion, afin que le client reste joignable par les autres pairs.
 
 > - [Gluetun (GitHub)](https://github.com/qdm12/gluetun)
 > - [Image linuxserver/qbittorrent](https://docs.linuxserver.io/images/docker-qbittorrent/)
@@ -257,7 +257,7 @@ services:
     restart: unless-stopped
 
   qbittorrent:
-    image: lscr.io/linuxserver/qbittorrent:5.3.0  # version figée, acceptée par le tracker
+    image: lscr.io/linuxserver/qbittorrent:5.3.0  # version figée
     container_name: qbittorrent
     network_mode: "service:gluetun"               # aucune route hors du tunnel
     depends_on:
@@ -280,7 +280,7 @@ docker compose up -d
 docker logs gluetun 2>&1 | grep -iE "healthy|port forwarded"
 ```
 
-> 💡 **Pourquoi figer qBittorrent :** les trackers privés n'acceptent qu'une liste de versions de clients. Une mise à jour automatique via `:latest` peut entraîner un refus du tracker.
+> 💡 **Pourquoi figer qBittorrent :** une mise à jour automatique via `:latest` peut modifier le comportement réseau du client sans validation préalable. Le changement de version est volontaire, précédé d'une sauvegarde et suivi des tests de fuite.
 
 ---
 
@@ -353,7 +353,7 @@ Puis **Outils > Options** :
 | IU Web | ✅ Proxy inverse, proxy de confiance `192.168.1.244` | Journalisation de la vraie IP cliente |
 | Avancé | Interface réseau : `tun0` | Liaison applicative au tunnel (3e barrière) |
 | Connexion | ❌ UPnP / NAT-PMP | Le port est géré par Gluetun |
-| Téléchargements | Répertoire par défaut : `/medias`, ❌ préallocation | Seed direct depuis la bibliothèque |
+| Téléchargements | Répertoire par défaut : `/medias`, ❌ préallocation | Lecture directe, sans copie |
 | BitTorrent | Chiffrement : **Autoriser** | Le trafic est déjà chiffré par WireGuard, « Exiger » réduirait le nombre de pairs |
 | Vitesse | Limite d'envoi globale (~330 Mbit/s au départ) | Le disque USB est partagé avec Plex : priorité à la fluidité du streaming |
 
@@ -377,33 +377,6 @@ docker logs gluetun 2>&1 | grep -iE "port forwarded|403|exit status" | tail -5
 | 5 | IP vue par les pairs | Magnet de test [ipleak.net](https://ipleak.net) (section *Torrent Address detection*), enregistré dans `/config/test` | IP Proton + port redirigé | ✅ |
 
 > ⚠️ **Piège du test 3 :** un `docker stop gluetun` « réussit » toujours, car il supprime la pile réseau de qBittorrent. Le seul test probant coupe le tunnel **pendant que Gluetun tourne**, comme lors d'une vraie panne.
-
-![ipleak](/images/qbit-ipleak.png)
-
----
-
-## 🔟 Seed depuis la Bibliothèque
-
-La bibliothèque étant en lecture seule, qBittorrent ne peut que **vérifier** puis **partager** des fichiers déjà présents.
-
-### Procédure
-
-1. Ajouter le fichier `.torrent` (pas le magnet, pour conserver la passkey du tracker), cocher **Ne pas démarrer automatiquement**.
-
-2. Choisir l'agencement et l'emplacement :
-
-    | Cas | Agencement du contenu | Emplacement |
-    | --- | --- | --- |
-    | Film (fichier unique) | Original | Dossier qui contient le fichier (`/medias/Films`) |
-    | Série rangée dans un dossier renommé (épisodes au nom d'origine) | **Ne pas créer de sous-dossier** | Dossier qui contient les épisodes |
-
-3. Clic droit > **Forcer la vérification**, puis **Démarrer** une fois à 100 %. Le statut passe à « En partage ».
-
-### Limites
-
-- Un torrent ne peut être partagé que si **tous** ses fichiers sont présents et identiques. Un `.nfo` ou un *sample* supprimé bloque la vérification sous 100 % (les pièces à cheval sur le fichier manquant échouent).
-- Un fichier réencodé ou dont les pistes ont été modifiées ne correspond plus au torrent.
-- Fichiers renommés : soit les renommer dans la fenêtre d'ajout, soit recréer l'arborescence d'origine par liens symboliques dans un volume en écriture.
 
 ---
 
@@ -441,7 +414,7 @@ Après une restauration, vérifier la présence de la ligne `mp0` et des deux li
 
 ```bash
 cd /opt/torrent
-# Modifier le tag qBittorrent uniquement vers une version acceptée par le tracker
+# Modifier le tag qBittorrent, puis rejouer les tests de validation
 docker compose pull
 docker compose up -d
 docker image prune -f
