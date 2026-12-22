@@ -199,7 +199,7 @@ docker run --rm hello-world
 ls /medias
 ```
 
-> 💡 **Choix d'architecture :** Proxmox recommande une VM pour Docker. Le LXC a été retenu ici pour trois raisons : le `ro=1` d'un bind mount n'est pas levable depuis le conteneur (une VM imposerait virtiofs, NFS ou SMB), le kill switch pfSense repose sur une IP dédiée au seul client torrent, et le service le plus exposé reste séparé de la VM Docker qui héberge [Homarr](./Homelab_Homarr.md) et ses clés API. La contrepartie (Docker dans un LXC est plus sensible aux mises à jour de runc/containerd) est couverte par une sauvegarde `vzdump` avant chaque mise à jour.
+> 💡 **Choix d'architecture :** Proxmox recommande une VM pour Docker. Le LXC a été retenu ici pour trois raisons : le `ro=1` d'un bind mount n'est pas levable depuis le conteneur (une VM imposerait virtiofs, NFS ou SMB), le kill switch pfSense repose sur une IP dédiée au seul client torrent, et le service le plus exposé reste séparé de [Homarr](./Homelab_Homarr.md) et de ses clés API, hébergés dans le LAN. La contrepartie (Docker dans un LXC est plus sensible aux mises à jour de runc/containerd) est couverte par une sauvegarde `vzdump` avant chaque mise à jour.
 
 ---
 

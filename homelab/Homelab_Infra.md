@@ -58,14 +58,15 @@ Le socle *Bare-Metal* hébergeant l'infrastructure virtualisée.
 
 - **Matériel :** HP ProDesk Mini 600 G4 (BIOS durci : C-States et ASPM désactivés pour garantir la **Disponibilité**).
 - **[Proxmox VE](./Homelab_Proxmox.md) (Hôte physique) :** `192.168.1.240` (sur le pont `vmbr0`).
+  - *Stockage :* SSD 512 Go (système, VMs), HDD interne 2 To (ISOs, sauvegardes), HDD USB 6 To (médiathèque). Sauvegardes et médias sont sur des disques physiques distincts.
 - **[Checkmk](./Homelab_Checkmk.md) (LXC Trixie) :** `192.168.1.241` (sur le pont `vmbr0`).
   - *Rôle :* Supervision active via SNMP et agents. Interroge les équipements du LAN et de la DMZ au travers du pare-feu pfSense.
 - **[Samba](./Homelab_Plex.md) (LXC Trixie) :** `192.168.1.242` (sur le pont `vmbr0`).
   - *Rôle :* Serveur de fichiers SMB pour l'accès aux médias depuis les postes Windows.
-- **[Scanopy](./Homelab_Scanopy.md) (Sonde LAN — LXC Trixie) :** `192.168.1.243` (sur le pont `vmbr0`).
-  - *Rôle :* Cartographie ARP du réseau physique, communique avec le serveur central en DMZ.
-- **Nginx (Reverse Proxy — LXC) :** `192.168.1.244` *(prévu)*
-  - *Rôle :* Proxy inverse pour les services internes. Permettra d'accéder aux interfaces web via des URL propres (`plex.home`, `checkmk.home`) sans numéros de port, avec terminaison TLS.
+- **[Homarr](./Homelab_Homarr.md) (LXC Trixie) :** `192.168.1.243` (sur le pont `vmbr0`).
+  - *Rôle :* Dashboard centralisé avec thème Catppuccin Macchiato. Placé dans le LAN car il interroge les interfaces d'administration : la DMZ n'a ainsi aucun flux à initier vers le réseau de confiance.
+- **[Nginx](./Homelab_Nginx.md) (Reverse Proxy — LXC) :** `192.168.1.244` (sur le pont `vmbr0`).
+  - *Rôle :* Proxy inverse pour les services internes. Permet d'accéder aux interfaces web via des URL propres (`homarr.home`, `plex.home`, `checkmk.home`) sans numéros de port.
 
 ## 3. Le Périmètre de Sécurité et la Zone Isolée (DMZ)
 
@@ -78,12 +79,10 @@ C'est ici que s'applique le principe du **Moindre Privilège** (Zero Trust). Les
   - **Réseau logique isolé :** `10.0.0.0/24` (porté par le commutateur virtuel `vmbr2`, décorrélé de toute carte réseau physique).
 
 - **[Plex](./Homelab_Plex.md) (Serveur Multimédia en LXC Trixie) :** `10.0.0.10`
-  - *Rôle :* Streaming multimédia avec *Bind Mount* vers le HDD 2 To de l'hôte. Accélération matérielle Intel QSV (iGPU).
+  - *Rôle :* Streaming multimédia avec *Bind Mount* en lecture seule vers le HDD USB 6 To de l'hôte. Accélération matérielle Intel QSV (iGPU).
 
-- **Docker (Moteur de Conteneurs en VM Trixie) :** `10.0.0.20`
-  - *Rôle :* Hébergement des services containerisés. L'utilisation d'une VM garantit une isolation stricte des privilèges liés au démon Docker.
-  - [Scanopy Server](./Homelab_Scanopy.md) — Serveur central de cartographie réseau (port 60072).
-  - **Homarr** — Dashboard centralisé avec thème Catppuccin Macchiato et DNS rewrites AdGuard pour les URLs `.home`.
+- **[qBittorrent](./Homelab_qBittorrent.md) (Seedbox VPN en LXC Trixie) :** `10.0.0.12`
+  - *Rôle :* Client BitTorrent enfermé dans un tunnel WireGuard, avec double *kill switch* (Gluetun + pfSense) et bibliothèque en lecture seule.
 
 - **Kali Linux (VM) :** `10.0.0.30`
   - *Rôle :* Poste d'audit et de pentest interne. Isolé en DMZ pour limiter l'impact en cas de manipulation d'exploits.
@@ -110,7 +109,7 @@ Ce schéma représente les flux logiques et la segmentation par ponts virtuels (
     ├─> [Proxmox VE - 192.168.1.240] (Hyperviseur Bare-Metal)
     ├─> [Checkmk LXC - 192.168.1.241] (Supervision SNMP + Agents)
     ├─> [Samba LXC - 192.168.1.242] (Serveur de fichiers SMB)
-    ├─> [Scanopy LXC - 192.168.1.243] (Sonde cartographie LAN)
+    ├─> [Homarr LXC - 192.168.1.243] (Dashboard centralisé)
     ├─> [Nginx LXC - 192.168.1.244] (Reverse Proxy)
     └─> [pfSense VM - 192.168.1.251] (Routeur / Pare-feu / VPN / CrowdSec)
         │   (Patte WAN : 192.168.1.251 → vmbr0)
@@ -121,10 +120,7 @@ Ce schéma représente les flux logiques et la segmentation par ponts virtuels (
         │
         ├─> [Plex LXC - 10.0.0.10:32400] (Streaming + Intel QSV)
         ├─> [qBittorrent LXC - 10.0.0.12] (Seedbox VPN — gluetun/WireGuard)
-        ├─> [Kali VM - 10.0.0.30] (Audit / Pentest)
-        └─> [Docker VM - 10.0.0.20] (Conteneurs isolés)
-            ├─> Scanopy Server (:60072) — Cartographie & IPAM
-            └─> Homarr (:7575) — Dashboard
+        └─> [Kali VM - 10.0.0.30] (Audit / Pentest)
 
 
 ```
@@ -142,7 +138,7 @@ Ce schéma représente les flux logiques et la segmentation par ponts virtuels (
 | CrowdSec | [Homelab CrowdSec](./Homelab_Crowdsec.md) | IDS/IPS Collaboratif | LAN (pfSense) |
 | Nginx | [Homelab Nginx](./Homelab_Nginx.md) | Reverse Proxy | LAN |
 | Checkmk | [Homelab Checkmk](./Homelab_Checkmk.md) | Supervision infrastructure | LAN |
-| Scanopy | [Homelab Scanopy](./Homelab_Scanopy.md) | Cartographie réseau & IPAM | LAN + DMZ |
+| Scanopy | [Homelab Scanopy](./Homelab_Scanopy.md) | Cartographie réseau & IPAM (démonstration) | LAN + DMZ |
 | Plex | [Homelab Plex](./Homelab_Plex.md) | Streaming multimédia | DMZ |
 | qBittorrent | [Homelab qBittorrent](./Homelab_qBittorrent.md) | Seedbox VPN + Kill Switch | DMZ |
-| Homarr | [Homelab Homarr](./Homelab_Homarr.md) | Dashboard centralisé | DMZ |
+| Homarr | [Homelab Homarr](./Homelab_Homarr.md) | Dashboard centralisé | LAN |

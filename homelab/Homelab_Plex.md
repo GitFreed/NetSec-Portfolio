@@ -38,7 +38,7 @@
 - **Hôte :** Proxmox VE 9.3 — noyau 7.0 (`192.168.1.240`)
   - CPU : Intel Core i7-8700T — iGPU **UHD 630** (Coffee Lake, Gen9) pour QSV
 - **Stockage :** WD Red Plus 6 To en boîtier USB, monté sur l'hôte (`/mnt/pve/HDD-plex`)
-  - Le HDD interne 2 To (`/mnt/pve/HDD-data`) est réservé aux sauvegardes
+  - Le HDD interne 2 To (`/mnt/pve/HDD-data`) est réservé aux [sauvegardes](./Homelab_Proxmox.md) : la panne d'un disque n'emporte pas à la fois les médias et les archives
 - **Nœud Applicatif :** LXC `1010` (`plex-srv`) — Debian 13 — Unprivileged
   - IP : `10.0.0.10` (Zone DMZ, sur `vmbr2`)
   - CPU : 4 vCPU | RAM : 4 Go | Swap : 2 Go | Disque : 16 Go
@@ -150,9 +150,15 @@ timedatectl set-timezone Europe/Paris
 
 ---
 
-## 4️⃣ Ingénierie Réseau — Le Double Relais NAT
+## 4️⃣ Ingénierie Réseau — Accès à la DMZ
 
-Plex est isolé en DMZ (`10.0.0.0/24`). Les appareils du LAN (`192.168.1.X`) ne savent pas le joindre directement. Deux niveaux de NAT sont nécessaires.
+Plex est isolé en DMZ (`10.0.0.0/24`), derrière pfSense. Proxmox ne fait plus aucun NAT : chaque accès passe par pfSense, qui filtre et journalise en un seul point.
+
+```txt
+[Internet]    ──► Box FAI (TCP 32400) ──► pfSense (192.168.1.251) ──► Plex (10.0.0.10)
+[Client LAN]  ──► plex.home ──► Nginx (192.168.1.244) ──► pfSense ──► Plex
+[Appli TV/PC] ──► 192.168.1.251:32400 ──► pfSense ──► Plex
+```
 
 ### Port Forwarding sur pfSense
 
@@ -167,26 +173,22 @@ Firewall > NAT > Port Forward :
 | Redirect target IP | 10.0.0.10 |
 | Redirect target port | 32400 |
 
-pfSense génère automatiquement la règle de pare-feu associée.
+pfSense génère automatiquement la règle de pare-feu associée. Côté box, une redirection TCP 32400 pointe vers `192.168.1.251`.
 
-### Relais NAT sur Proxmox
+### Accès depuis le LAN
 
-Sur le shell `root` de Proxmox :
+La box ne permet pas d'ajouter de route statique vers la DMZ. Deux chemins évitent d'en configurer une sur chaque appareil :
+
+- **Navigateur :** `http://plex.home`, servi par le reverse proxy [Nginx](./Homelab_Nginx.md), qui possède la route vers `10.0.0.0/24`
+- **Applications (TV, mobile) :** `https://192.168.1.251:32400`, la redirection de pfSense étant aussi joignable depuis le LAN
 
 ```bash
-# Installer iptables-persistent
-apt install -y iptables-persistent
-
-# DNAT : redirige le port 32400 vers l'IP WAN de pfSense
-iptables -t nat -A PREROUTING -p tcp --dport 32400 -j DNAT --to-destination 192.168.1.251:32400
-
-# SNAT : masque la source pour forcer le retour par Proxmox
-iptables -t nat -A POSTROUTING -p tcp -d 192.168.1.251 --dport 32400 -j MASQUERADE
-
-# Sauvegarde permanente
-netfilter-persistent save
-iptables-save > /etc/iptables/rules.v4
+# Vérifier chaque chemin (réponse attendue : 200)
+curl -sk -o /dev/null -w '%{http_code}\n' https://192.168.1.251:32400/identity
+curl -s  -o /dev/null -w '%{http_code}\n' http://plex.home/identity
 ```
+
+> 💡 **Évolution :** Proxmox relayait à l'origine le port 32400 vers pfSense avec des règles `iptables` (DNAT + MASQUERADE). Ce double NAT masquait l'adresse des clients et plaçait une règle réseau hors du pare-feu. Il a été supprimé au profit de Nginx et de pfSense.
 
 ---
 
@@ -201,23 +203,23 @@ Plex bloque l'accès si l'administrateur ne provient pas du même sous-réseau (
 3. Se connecter avec son compte Plex et cliquer **"Réclamer le serveur" (Claim Server)**
 4. Configurer les bibliothèques : `/mnt/medias_plex/Films` et `/mnt/medias_plex/Series`
 
-L'accès définitif depuis le LAN : `http://192.168.1.240:32400/web`.
+L'accès définitif depuis le LAN : `http://plex.home`.
 
 ![plex](/images/2026-03-08-02-08-01.png)
 
-### URL personnalisée (Accès distant)
+### URL personnalisée (clients du LAN)
 
 Dans Paramètres > Réseau > **URL personnalisée du serveur** :
 
 ```sh
-http://192.168.1.240:32400
+https://192.168.1.251:32400
 ```
 
-Cette configuration permet à Plex de publier la bonne adresse pour le streaming hors du réseau local (relais Plex Cloud).
+Plex publie cette adresse à ses applications, en plus de son adresse en DMZ. Les appareils du LAN sans route vers `10.0.0.0/24` joignent ainsi le serveur en direct, sans passer par le relais Plex Cloud.
 
-### Réseaux LAN (indispensable avec le double NAT)
+### Réseaux LAN (indispensable derrière un proxy)
 
-Plex ne voit jamais l'IP réelle des clients du LAN : le trafic arrive depuis Proxmox/Nginx (`192.168.1.x`), ou depuis la Bbox (`192.168.1.254`) en cas de NAT loopback via l'URL publique. Sans déclaration, ces clients sont classés **« Distant »** et subissent les limites de qualité Internet (transcodages inutiles).
+Plex est dans un autre sous-réseau que ses clients et ne voit pas toujours leur IP réelle : le trafic arrive depuis Nginx (`192.168.1.244`), ou depuis la Bbox (`192.168.1.254`) en cas de NAT loopback via l'URL publique. Sans déclaration, ces clients sont classés **« Distant »** et subissent les limites de qualité Internet (transcodages inutiles).
 
 Dans Paramètres > Réseau > **Réseaux LAN** :
 
@@ -464,7 +466,7 @@ reboot
 ## 📋 Résumé
 
 - **Service :** Plex Media Server sur LXC `1010` Debian 13 (Unprivileged) — 4 vCPU / 4 Go / 16 Go
-- **Réseau :** DMZ `10.0.0.10:32400`, double NAT via pfSense et Proxmox, réseaux LAN déclarés
+- **Réseau :** DMZ `10.0.0.10:32400`, NAT et filtrage par pfSense, accès LAN par Nginx, réseaux LAN déclarés
 - **Stockage :** Bind Mount lecture seule vers HDD-plex 6 To (USB)
 - **GPU :** Intel QSV (UHD 630) via device mapping granulaire, sortie H.264, 8 transcodages GPU max
 - **Partage :** 2 flux distants par utilisateur, 20 Mbit/s par flux, 600 Mbps d'upload alloués

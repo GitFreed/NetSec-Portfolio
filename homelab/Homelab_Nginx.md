@@ -28,7 +28,7 @@
 
 1. **Routage Couche 7 (Applicatif) :** Là où pfSense route en fonction du port TCP (couche 3/4), Nginx route en fonction du **header `Host:`** de la requête HTTP (couche 7). C'est l'équivalent applicatif du NAT/PAT — un seul point d'entrée, plusieurs services derrière.
 2. **Pont LAN ↔ DMZ Transparent :** La Bbox FAI (F@st 5688b) ne supporte pas les routes statiques. En plaçant Nginx dans le LAN, il fait office de passerelle applicative vers la DMZ : les clients LAN n'ont besoin d'aucune route spéciale, c'est Nginx qui possède la route vers `10.0.0.0/24` via pfSense.
-3. **Suppression des Ports :** Sans reverse proxy, on accède aux services via `IP:port` (`10.0.0.20:7575`, `192.168.1.240:8006`). Avec Nginx, on tape simplement `homarr.home` ou `proxmox.home` — les ports 80/443 étant les ports HTTP/HTTPS par défaut, le navigateur ne les affiche pas.
+3. **Suppression des Ports :** Sans reverse proxy, on accède aux services via `IP:port` (`192.168.1.243:7575`, `192.168.1.240:8006`). Avec Nginx, on tape simplement `homarr.home` ou `proxmox.home` — les ports 80/443 étant les ports HTTP/HTTPS par défaut, le navigateur ne les affiche pas.
 4. **Centralisation de la Sécurité :** Point unique pour appliquer des headers de sécurité (HSTS, X-Frame-Options), du rate limiting, et à terme un bouncer CrowdSec dédié pour la protection applicative.
 
 ---
@@ -61,8 +61,8 @@
 ┌──────────────────────────────────────────────────────────────────────┐
 │  Nginx Reverse Proxy (192.168.1.244) — LXC LAN                      │
 │                                                                      │
-│  server_name homarr.home   → proxy_pass http://10.0.0.20:7575       │
-│  server_name plex.home     → proxy_pass http://10.0.0.10:32400      │
+│  server_name homarr.home   → proxy_pass http://192.168.1.243:7575   │
+│  server_name plex.home     → proxy_pass https://10.0.0.10:32400     │
 │  server_name scanopy.home  → proxy_pass http://10.0.0.20:60072      │
 │  server_name proxmox.home  → proxy_pass https://192.168.1.240:8006  │  ← HTTPS (SSL)
 │  server_name checkmk.home  → proxy_pass http://192.168.1.241/       │
@@ -161,7 +161,7 @@ ip route add 10.0.0.0/24 via 192.168.1.251
 Vérifier la connectivité vers la DMZ :
 
 ```bash
-ping 10.0.0.20   # VM Docker (Homarr, Scanopy)
+ping 10.0.0.12   # qBittorrent
 ping 10.0.0.10   # Plex
 ```
 
@@ -206,7 +206,7 @@ server {
     server_name homarr.home;
 
     location / {
-        proxy_pass http://10.0.0.20:7575;
+        proxy_pass http://192.168.1.243:7575;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -229,7 +229,10 @@ server {
     server_name plex.home;
 
     location / {
-        proxy_pass http://10.0.0.10:32400;
+        # HTTPS : les connexions sécurisées de Plex sont sur « Obligatoire »
+        proxy_pass https://10.0.0.10:32400;
+        proxy_ssl_verify off;
+        proxy_ssl_server_name on;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;

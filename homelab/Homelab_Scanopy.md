@@ -24,6 +24,8 @@
 > - [GitHub Scanopy](https://github.com/scanopy/scanopy)
 > - [Documentation Officielle](https://scanopy.net/docs/)
 
+> ℹ️ Déploiement de démonstration, aujourd'hui retiré du lab. La fiche est conservée comme exemple d'architecture distribuée : les adresses citées sont celles de l'époque, et `192.168.1.243` est depuis celle de [Homarr](./Homelab_Homarr.md).
+
 ---
 
 ## L'intérêt technique 🎯

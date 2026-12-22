@@ -30,15 +30,16 @@
 
 ## 🛠️ Caractéristiques du Serveur
 
-L'infrastructure repose sur un micro-serveur optimisé et mis à niveau (*upgrade processeur i3 → i7, RAM 8 Go → 32 Go, HDD 256 Go → SSD 512 Go + HDD 2 To*) :
+L'infrastructure repose sur un micro-serveur optimisé et mis à niveau (*upgrade processeur i3 → i7, RAM 8 Go → 32 Go, HDD 256 Go → SSD 512 Go + HDD 2 To, puis HDD USB 6 To*) :
 
 - **Châssis :** HP ProDesk 600 G4 (Format Mini-PC, silencieux et basse consommation)
 - **Processeur :** Intel Core i7-8700T (6 cœurs / 12 threads)
 - **Mémoire :** 32 Go (2x16 Go SK-Hynix SODIMM DDR4)
 - **Stockage Système :** SSD Toshiba 512 Go (OS + VMs)
-- **Stockage Data :** HDD Toshiba 2 To (ISOs, sauvegardes, médias)
+- **Stockage Data :** HDD Toshiba 2 To interne (ISOs, sauvegardes)
+- **Stockage Médias :** HDD WD Red Plus 6 To en boîtier USB (bibliothèque Plex)
 
-💰 *Budget : 300€*
+💰 *Budget : 300€ (hors disque 6 To)*
 
 ![prodesk](/images/2026-03-05-01-10-17.png)
 
@@ -154,7 +155,7 @@ iface vmbr2 inet manual
 
 ## 4️⃣ Partitionnement du Stockage 💾
 
-Cloisonnement SSD (performances) / HDD (capacité) :
+Cloisonnement SSD (performances) / HDD (capacité), avec un disque physique distinct pour les sauvegardes et pour les médias :
 
 ### Initialiser le HDD
 
@@ -166,13 +167,35 @@ Cloisonnement SSD (performances) / HDD (capacité) :
 
 ![disks](/images/2026-03-02-00-14-45.png)
 
+### Ajouter le HDD USB (médias)
+
+Un disque USB peut changer de nom (`/dev/sdX`) ou être débranché. Il est donc monté par **UUID**, avec `nofail` pour que le serveur démarre même en son absence :
+
+```bash
+# Relever l'UUID de la partition (déjà formatée en ext4)
+blkid /dev/sdX1
+
+# Point de montage permanent
+mkdir -p /mnt/pve/HDD-plex
+echo 'UUID=<UUID> /mnt/pve/HDD-plex ext4 defaults,noatime,nofail,x-systemd.device-timeout=30s 0 2' >> /etc/fstab
+systemctl daemon-reload && mount -a
+
+# Déclarer le stockage dans Proxmox
+pvesm add dir HDD-plex --path /mnt/pve/HDD-plex --content iso --is_mountpoint yes
+```
+
+> ⚠️ `is_mountpoint` évite un piège : si le disque est absent, Proxmox marque le stockage hors ligne au lieu d'écrire dans le dossier vide, donc sur le SSD système.
+
 ### Attribuer les rôles
 
 | Stockage | Contenu autorisé |
 | --- | --- |
 | **local-lvm** (SSD) | Disques VM, Containers |
 | **local** (SSD racine) | Import uniquement |
-| **HDD-Data** (HDD) | ISO Images, Backups, Container Templates |
+| **HDD-Data** (HDD interne) | ISO Images, Backups, Container Templates |
+| **HDD-plex** (HDD USB) | Médiathèque uniquement, partagée aux conteneurs par *bind mount* (voir la [fiche Plex](./Homelab_Plex.md)) |
+
+> 💡 **Pourquoi séparer :** la panne d'un disque n'emporte pas à la fois les médias et les sauvegardes, et une médiathèque qui grossit ne peut pas remplir l'espace réservé aux archives.
 
 ---
 
