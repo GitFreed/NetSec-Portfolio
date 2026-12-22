@@ -111,6 +111,7 @@ Ce schéma représente les flux logiques et la segmentation par ponts virtuels (
     ├─> [Samba LXC - 192.168.1.242] (Serveur de fichiers SMB)
     ├─> [Homarr LXC - 192.168.1.243] (Dashboard centralisé)
     ├─> [Nginx LXC - 192.168.1.244] (Reverse Proxy)
+    ├─> [Scanopy LXC - inactif] (Cartographie réseau)
     └─> [pfSense VM - 192.168.1.251] (Routeur / Pare-feu / VPN / CrowdSec)
         │   (Patte WAN : 192.168.1.251 → vmbr0)
         │   (Patte LAN : 10.0.0.1 → vmbr2)
